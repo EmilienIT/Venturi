@@ -14,6 +14,9 @@ if [ -z "${VV_APPIMAGE_CONTAINER:-}" ]; then
 fi
 
 ARCH="$(uname -m)"
+available="$(nproc)"
+export CARGO_BUILD_JOBS=$((available > 2 ? available - 2 : 1))
+echo "Build jobs: $CARGO_BUILD_JOBS"
 TARGET_DIR="$(realpath -m "${CARGO_TARGET_DIR:-target}")"
 FFMPEG_PREFIX="$TARGET_DIR/ffmpeg-shared"
 APPDIR="$TARGET_DIR/appimage/AppDir"
@@ -115,6 +118,13 @@ UPDATE_INFO="gh-releases-zsync|VenturiVideo|Venturi|latest|Venturi-$ARCH.AppImag
     APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" "$TOOL" -u "$UPDATE_INFO" "$APPDIR" "$OUT"
 )
 test -s "$OUT.zsync"
+(
+    verification="$(mktemp -d)"
+    trap 'rm -rf -- "$verification"' EXIT
+    cd "$verification"
+    "$OUT" --appimage-extract usr/lib/libavcodec.so.63.24.100
+    test -s squashfs-root/usr/lib/libavcodec.so.63.24.100
+)
 
 # In the container the target dir is a volume: the AppImage must be moved out.
 if [ -n "${VV_APPIMAGE_OUT:-}" ]; then
