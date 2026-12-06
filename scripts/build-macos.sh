@@ -15,6 +15,9 @@ fi
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
 
 ARCH="$(uname -m)"
+available="$(sysctl -n hw.ncpu)"
+export CARGO_BUILD_JOBS=$((available > 2 ? available - 2 : 1))
+echo "Build jobs: $CARGO_BUILD_JOBS"
 mkdir -p "${CARGO_TARGET_DIR:-target}"
 TARGET_DIR="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"
 FFMPEG_PREFIX="$TARGET_DIR/ffmpeg-shared"
@@ -113,6 +116,10 @@ cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname Venturi -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 rm -rf "$STAGE"
+
+codesign --verify --deep --strict "$APP"
+hdiutil verify "$DMG"
+otool -L "$APP/Contents/Frameworks/libavcodec.63.dylib" | grep -F 'current version 63.24.100'
 
 echo "App: $APP"
 echo "DMG: $DMG"

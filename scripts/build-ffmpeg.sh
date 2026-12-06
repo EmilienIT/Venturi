@@ -25,11 +25,11 @@ AUDIO_CODECS="lame-$LAME_VERSION ogg-$OGG_VERSION vorbis-$VORBIS_VERSION opus-$O
 OS="$(uname -s)"
 if [ "$OS" = Darwin ]; then
     WANT="$FFMPEG_TAG videotoolbox $X264_BRANCH $RUBBERBAND_TAG $AUDIO_CODECS ${MACOSX_DEPLOYMENT_TARGET:-}"
-    JOBS="$(sysctl -n hw.ncpu)"
+    JOBS="${CARGO_BUILD_JOBS:-$(sysctl -n hw.ncpu)}"
     HW_FLAGS=(--enable-videotoolbox)
 else
     WANT="$FFMPEG_TAG $NV_HEADERS_TAG nvdec vulkan $X264_BRANCH $RUBBERBAND_TAG $AUDIO_CODECS"
-    JOBS="$(nproc)"
+    JOBS="${CARGO_BUILD_JOBS:-$(nproc)}"
     # No VA-API: libva would be linked, not loaded with dlopen like CUDA and
     # Vulkan, and the AppImage would not start on a system without it.
     HW_FLAGS=(--enable-ffnvcodec --enable-nvenc --enable-cuda --enable-nvdec --enable-vulkan)
@@ -75,7 +75,8 @@ git clone --depth 1 --branch "$RUBBERBAND_TAG" \
         -Ddefault_library=shared -Dresampler=builtin \
         -Djni=disabled -Dladspa=disabled -Dvamp=disabled \
         -Dcmdline=disabled -Dtests=disabled
-    meson install -C build
+    meson compile -C build -j "$JOBS"
+    meson install -C build --no-rebuild
 )
 
 # The release tarballs, not the git repositories: they ship a ready
