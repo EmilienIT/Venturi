@@ -11,9 +11,17 @@ if [[ $(uname -s) == Linux ]]; then
     chmod +x "$package"
     "$package" --appimage-extract >/dev/null
     libdir=$PWD/squashfs-root/usr/lib
-    test -f "$libdir/libavcodec.so.63.24.100"
-    ldd squashfs-root/usr/bin/vv-app > linkage.log
-    grep -Fq "libavcodec.so.63 => $libdir/libavcodec.so.63" linkage.log
+    expected="$libdir/libavcodec.so.63.24.100"
+    if [[ ! -f $expected ]]; then
+        echo "Missing FFmpeg 9.1 libavcodec payload" >&2
+        exit 1
+    fi
+    ldd "$PWD/squashfs-root/usr/bin/vv-app" > linkage.log
+    codec=$(awk '$1 == "libavcodec.so.63" && $2 == "=>" {print $3}' linkage.log)
+    if [[ -z $codec || $(realpath "$codec") != "$expected" ]]; then
+        grep -E 'libavcodec|not found' linkage.log >&2 || true
+        exit 1
+    fi
     echo "FFmpeg 9.1 libavcodec resolves inside the AppImage"
     export APPIMAGE_EXTRACT_AND_RUN=1
     export XDG_RUNTIME_DIR="$PWD/runtime"
