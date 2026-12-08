@@ -21,6 +21,10 @@ on:
         description: Check only an existing Linux ARM64 AppImage from this workflow run
         type: string
         default: ''
+      probe_fixture_macos15:
+        description: Check fixture build concurrency on the original macOS 15 platform
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -28,7 +32,7 @@ jobs:
   # A tag whose name differs from the Cargo version would ship a release
   # whose metadata lies; scripts/release.sh keeps the two in sync.
   version:
-    if: github.event_name != 'workflow_dispatch' || !inputs.check_existing_arm64_packages
+    if: github.event_name != 'workflow_dispatch' || !(inputs.check_existing_arm64_packages || inputs.probe_fixture_macos15)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -130,18 +134,7 @@ jobs:
       - name: Compare serial and concurrent plugin fixture builds
         if: inputs.qualify_mp4_duration
         continue-on-error: true
-        run: |
-          probe="$PWD/scripts/probe-plugin-fixture.py"
-          git fetch --depth=1 --no-tags https://github.com/VenturiVideo/Venturi refs/pull/133/head
-          head=$(git rev-parse FETCH_HEAD)
-          test "$head" = 18b3ccdbfe14cfab878137bd761c22ddde34cb56
-          git worktree add --detach "$RUNNER_TEMP/plugin-fixture-probe" "$head"
-          cd "$RUNNER_TEMP/plugin-fixture-probe"
-          available=$(sysctl -n hw.logicalcpu)
-          export CARGO_BUILD_JOBS=$((available > 2 ? available - 2 : 1))
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/plugin-fixture-target"
-          export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-          python3 -u "$probe"
+        run: bash scripts/check-fixture-revision.sh
 
       - name: Apply the MP4 duration correction
         if: inputs.qualify_mp4_duration
@@ -182,6 +175,18 @@ jobs:
       - name: Check that the ARM64 DMG preserves every frame
         if: inputs.qualify_mp4_duration
         run: bash scripts/check-arm64-package.sh target/macos/Venturi-arm64.dmg
+
+  macos15-fixture-probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.probe_fixture_macos15
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install plugin test dependencies
+        run: brew install ffmpeg pkgconf
+      - name: Compare serial and concurrent plugin fixture builds
+        run: bash scripts/check-fixture-revision.sh
 
   arm64-package-runtime:
     if: github.event_name == 'workflow_dispatch' && inputs.check_existing_arm64_packages
