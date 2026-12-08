@@ -13,6 +13,10 @@ on:
         description: Check only the DMG on macOS 26
         type: boolean
         default: false
+      qualify_mp4_duration:
+        description: Build ARM64 packages with the proposed MP4 duration correction
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -38,10 +42,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: ${{ fromJSON(inputs.qualify_mp4_duration && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Apply the MP4 duration correction
+        if: inputs.qualify_mp4_duration
+        run: bash scripts/apply-pr130-qualification.sh
 
       # The compiled FFmpeg only changes with its build script or the image.
       - uses: actions/cache@v6
@@ -63,7 +71,12 @@ jobs:
       # as root on a checkout owned by the runner user: without safe.directory
       # git refuses the repo and build.rs embeds "unknown" as the version.
       - name: Build AppImage
+        env:
+          QUALIFY_MP4_DURATION: ${{ inputs.qualify_mp4_duration }}
         run: |
+          if [[ "$QUALIFY_MP4_DURATION" == true ]]; then
+            export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+          fi
           mkdir -p target/cargo-registry
           docker run --rm \
             -v "$PWD:/workspace" \
@@ -73,6 +86,8 @@ jobs:
             -e GIT_CONFIG_COUNT=1 \
             -e GIT_CONFIG_KEY_0=safe.directory \
             -e GIT_CONFIG_VALUE_0=/workspace \
+            -e CARGO_PROFILE_RELEASE_LTO \
+            -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS \
             venturi-appimage scripts/build-appimage.sh
 
       - uses: actions/upload-artifact@v7
@@ -81,16 +96,50 @@ jobs:
           path: target/appimage/Venturi-*.AppImage*
           if-no-files-found: error
 
+      - name: Check that the ARM64 AppImage preserves every frame
+        if: inputs.qualify_mp4_duration
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libvulkan1 mesa-vulkan-drivers
+          bash scripts/check-arm64-package.sh target/appimage/Venturi-aarch64.AppImage
+
   macos:
     needs: version
-    runs-on: macos-15
+    runs-on: ${{ inputs.qualify_mp4_duration && 'macos-26' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install build tools
-        run: brew install pkgconf meson ninja
+        env:
+          QUALIFY_MP4_DURATION: ${{ inputs.qualify_mp4_duration }}
+        run: |
+          tools=(pkgconf meson ninja)
+          if [[ "$QUALIFY_MP4_DURATION" == true ]]; then
+            tools+=(ffmpeg)
+          fi
+          brew install "${tools[@]}"
+
+      - name: Compare serial and concurrent plugin fixture builds
+        if: inputs.qualify_mp4_duration
+        continue-on-error: true
+        run: |
+          probe="$PWD/scripts/probe-plugin-fixture.py"
+          git fetch --depth=1 --no-tags https://github.com/VenturiVideo/Venturi refs/pull/133/head
+          head=$(git rev-parse FETCH_HEAD)
+          test "$head" = 18b3ccdbfe14cfab878137bd761c22ddde34cb56
+          git worktree add --detach "$RUNNER_TEMP/plugin-fixture-probe" "$head"
+          cd "$RUNNER_TEMP/plugin-fixture-probe"
+          available=$(sysctl -n hw.logicalcpu)
+          export CARGO_BUILD_JOBS=$((available > 2 ? available - 2 : 1))
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/plugin-fixture-target"
+          export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+          python3 -u "$probe"
+
+      - name: Apply the MP4 duration correction
+        if: inputs.qualify_mp4_duration
+        run: bash scripts/apply-pr130-qualification.sh
 
       # Same key as in ci.yml, without the version line.
       - name: Cache key
@@ -110,13 +159,23 @@ jobs:
           key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
 
       - name: Build
-        run: scripts/build-macos.sh
+        env:
+          QUALIFY_MP4_DURATION: ${{ inputs.qualify_mp4_duration }}
+        run: |
+          if [[ "$QUALIFY_MP4_DURATION" == true ]]; then
+            export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+          fi
+          scripts/build-macos.sh
 
       - uses: actions/upload-artifact@v7
         with:
           name: Venturi-macos-arm64
           path: target/macos/Venturi-*.dmg
           if-no-files-found: error
+
+      - name: Check that the ARM64 DMG preserves every frame
+        if: inputs.qualify_mp4_duration
+        run: bash scripts/check-arm64-package.sh target/macos/Venturi-arm64.dmg
 
   arm64-package-runtime:
     if: github.event_name == 'workflow_dispatch' && inputs.check_existing_arm64_packages
