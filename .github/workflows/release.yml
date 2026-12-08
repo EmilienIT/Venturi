@@ -9,6 +9,10 @@ on:
         description: Run the existing arm64 package artifacts
         type: boolean
         default: false
+      macos_26_only:
+        description: Check only the DMG on macOS 26
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -123,26 +127,19 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include:
-          - runner: ubuntu-24.04-arm
-            artifact: 16154106958
-            package: Venturi-aarch64.AppImage
-            sha256: fbab8c6e2c2194172eda952c4ad0bc68e6336a976901dbc5a9a229b77bc2934c
-          - runner: macos-15
-            artifact: 16158515658
-            package: Venturi-arm64.dmg
-            sha256: 0fd0b3d91a2fb5726db16bed2e4001e96d2db1dd61858c60d7025035d6bc4c8d
+        runner: ${{ fromJSON(inputs.macos_26_only && '["macos-26"]' || '["ubuntu-24.04-arm","macos-15"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 18
+    env:
+      ARTIFACT_ID: ${{ matrix.runner == 'ubuntu-24.04-arm' && '16154106958' || '16158515658' }}
+      PACKAGE_NAME: ${{ matrix.runner == 'ubuntu-24.04-arm' && 'Venturi-aarch64.AppImage' || 'Venturi-arm64.dmg' }}
+      EXPECTED_SHA256: ${{ matrix.runner == 'ubuntu-24.04-arm' && 'fbab8c6e2c2194172eda952c4ad0bc68e6336a976901dbc5a9a229b77bc2934c' || '0fd0b3d91a2fb5726db16bed2e4001e96d2db1dd61858c60d7025035d6bc4c8d' }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Download the qualified artifact
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ matrix.artifact }}
-          PACKAGE_NAME: ${{ matrix.package }}
-          EXPECTED_SHA256: ${{ matrix.sha256 }}
         shell: bash
         run: |
           mkdir -p package-test
@@ -161,8 +158,6 @@ jobs:
         run: command -v ffmpeg && command -v ffprobe || brew install ffmpeg
 
       - name: Start the package and export a short clip
-        env:
-          PACKAGE_NAME: ${{ matrix.package }}
         shell: bash
         run: bash scripts/check-arm64-package.sh "package-test/$PACKAGE_NAME"
 
