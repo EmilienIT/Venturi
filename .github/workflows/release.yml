@@ -4,6 +4,11 @@ name: Release
 # it only builds, leaving the files as artifacts.
 on:
   workflow_dispatch:
+    inputs:
+      check_existing_arm64_packages:
+        description: Run the existing arm64 package artifacts
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -11,6 +16,7 @@ jobs:
   # A tag whose name differs from the Cargo version would ship a release
   # whose metadata lies; scripts/release.sh keeps the two in sync.
   version:
+    if: github.event_name != 'workflow_dispatch' || !inputs.check_existing_arm64_packages
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -107,6 +113,58 @@ jobs:
           name: Venturi-macos-arm64
           path: target/macos/Venturi-*.dmg
           if-no-files-found: error
+
+  arm64-package-runtime:
+    if: github.event_name == 'workflow_dispatch' && inputs.check_existing_arm64_packages
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            artifact: 16154106958
+            package: Venturi-aarch64.AppImage
+            sha256: fbab8c6e2c2194172eda952c4ad0bc68e6336a976901dbc5a9a229b77bc2934c
+          - runner: macos-15
+            artifact: 16158515658
+            package: Venturi-arm64.dmg
+            sha256: 0fd0b3d91a2fb5726db16bed2e4001e96d2db1dd61858c60d7025035d6bc4c8d
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the qualified artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.artifact }}
+          PACKAGE_NAME: ${{ matrix.package }}
+          EXPECTED_SHA256: ${{ matrix.sha256 }}
+        shell: bash
+        run: |
+          mkdir -p package-test
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > package-test/artifact.zip
+          unzip -p package-test/artifact.zip "$PACKAGE_NAME" > "package-test/$PACKAGE_NAME"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "package-test/$PACKAGE_NAME" | shasum -a 256 -c
+
+      - name: Set up Linux headless Vulkan and media tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libvulkan1 mesa-vulkan-drivers
+
+      - name: Set up macOS media tools
+        if: runner.os == 'macOS'
+        run: command -v ffmpeg && command -v ffprobe || brew install ffmpeg
+
+      - name: Start the package and export a short clip
+        env:
+          PACKAGE_NAME: ${{ matrix.package }}
+        shell: bash
+        run: bash scripts/check-arm64-package.sh "package-test/$PACKAGE_NAME"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
