@@ -17,6 +17,10 @@ on:
         description: Build ARM64 packages with the proposed MP4 duration correction
         type: boolean
         default: false
+      linux_package_source_run:
+        description: Check only an existing Linux ARM64 AppImage from this workflow run
+        type: string
+        default: ''
   push:
     tags: ["v*"]
 
@@ -101,7 +105,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg libvulkan1 mesa-vulkan-drivers
-          bash scripts/check-arm64-package.sh target/appimage/Venturi-aarch64.AppImage
+          mkdir -p package-test
+          cp target/appimage/Venturi-aarch64.AppImage package-test/
+          bash scripts/check-arm64-package.sh package-test/Venturi-aarch64.AppImage
 
   macos:
     needs: version
@@ -186,7 +192,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        runner: ${{ fromJSON(inputs.macos_26_only && '["macos-26"]' || '["ubuntu-24.04-arm","macos-15"]') }}
+        runner: ${{ fromJSON(inputs.linux_package_source_run != '' && '["ubuntu-24.04-arm"]' || inputs.macos_26_only && '["macos-26"]' || '["ubuntu-24.04-arm","macos-15"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 18
     env:
@@ -199,12 +205,26 @@ jobs:
       - name: Download the qualified artifact
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.linux_package_source_run }}
         shell: bash
         run: |
           mkdir -p package-test
+          if [[ -n $SOURCE_RUN ]]; then
+            [[ $SOURCE_RUN =~ ^[0-9]+$ ]]
+            read -r ARTIFACT_ID digest < <(
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts" \
+                --jq '.artifacts[] | select(.name == "Venturi-appimage-ARM64") | "\(.id) \(.digest)"'
+            )
+            [[ $ARTIFACT_ID =~ ^[0-9]+$ && $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+          fi
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > package-test/artifact.zip
+          if [[ -n $SOURCE_RUN ]]; then
+            printf '%s  %s\n' "${digest#sha256:}" package-test/artifact.zip | shasum -a 256 -c
+          fi
           unzip -p package-test/artifact.zip "$PACKAGE_NAME" > "package-test/$PACKAGE_NAME"
-          printf '%s  %s\n' "$EXPECTED_SHA256" "package-test/$PACKAGE_NAME" | shasum -a 256 -c
+          if [[ -z $SOURCE_RUN ]]; then
+            printf '%s  %s\n' "$EXPECTED_SHA256" "package-test/$PACKAGE_NAME" | shasum -a 256 -c
+          fi
 
       - name: Set up Linux headless Vulkan and media tools
         if: runner.os == 'Linux'
