@@ -104,6 +104,11 @@ fn target_dir() -> PathBuf {
 
 fn build_bundle() -> PathBuf {
     let target = target_dir();
+    // A concurrent Cargo build may replace the library before we copy it.
+    std::fs::create_dir_all(&target).expect("create fixture target");
+    let guard = std::fs::File::create(target.join("fixture.lock")).expect("open fixture lock");
+    guard.lock().expect("lock fixture build");
+
     // Own target dir: the outer cargo holds the lock on the shared one while tests run.
     let output = Command::new(env!("CARGO"))
         .args(["build", "-p", "vv-plugin-fixture", "--message-format=json"])
