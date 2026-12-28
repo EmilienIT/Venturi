@@ -5435,13 +5435,20 @@ fn main() -> eframe::Result<()> {
             enabled: std::sync::Arc::new(true.into()),
         }
     });
+    let mut wgpu_options = eframe::WgpuConfiguration {
+        wgpu_setup,
+        ..Default::default()
+    };
+    if let Some(preview) = &zero_copy {
+        let locks = preview.importer.queue_locks.clone();
+        wgpu_options.surface_configure_callback = Some(std::sync::Arc::new(move |configure| {
+            locks.configure_surface(configure);
+        }));
+    }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport,
-        wgpu_options: eframe::WgpuConfiguration {
-            wgpu_setup,
-            ..Default::default()
-        },
+        wgpu_options,
         ..Default::default()
     };
 

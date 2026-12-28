@@ -143,6 +143,40 @@ pub struct QueueLocks {
 }
 
 impl QueueLocks {
+    fn new(wgpu_family: u32, video: impl IntoIterator<Item = u32>) -> Self {
+        let others = video
+            .into_iter()
+            .filter(|&family| family != wgpu_family)
+            .map(|family| ((family, 0), Arc::new(QueueLock::new())))
+            .collect();
+        Self {
+            wgpu_family,
+            others: Mutex::new(others),
+        }
+    }
+
+    /// Recreating the swapchain can wait on every queue of the device.
+    pub fn configure_surface(&self, configure: impl FnOnce()) {
+        struct Held(Arc<QueueLock>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.unlock();
+            }
+        }
+
+        let _submitting = crate::Submitting::new();
+        // FFmpeg takes the map lock to release a queue.
+        let queues: Vec<_> = self.others.lock().unwrap().values().cloned().collect();
+        let _held: Vec<_> = queues
+            .into_iter()
+            .map(|queue| {
+                queue.lock();
+                Held(queue)
+            })
+            .collect();
+        configure();
+    }
+
     fn get(&self, family: u32, index: u32) -> Arc<QueueLock> {
         let mut others = self.others.lock().unwrap();
         others
@@ -561,10 +595,12 @@ impl FrameImporter {
         let hal_device = unsafe { video.device.as_hal::<Vulkan>() }.unwrap();
         let family = hal_device.queue_family_index();
         Self {
-            queue_locks: Arc::new(QueueLocks {
-                wgpu_family: family,
-                others: Default::default(),
-            }),
+            queue_locks: Arc::new(QueueLocks::new(
+                family,
+                [video.handles.compute_family, video.handles.decode_family]
+                    .into_iter()
+                    .chain(video.handles.encode_family),
+            )),
             decode_exclusion: None,
             device: video.device.clone(),
             queue: video.queue.clone(),
