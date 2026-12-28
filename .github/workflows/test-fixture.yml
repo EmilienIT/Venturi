@@ -1,0 +1,34 @@
+name: Test VST3 fixture on macOS
+on:
+  push:
+    branches: ['test/vst3-fixture-macos-20261228']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: github.repository == 'EmilienIT/Venturi'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Set build jobs
+        run: |
+          cpus=$(sysctl -n hw.logicalcpu)
+          echo "CARGO_BUILD_JOBS=$((cpus > 2 ? cpus - 2 : 1))" | tee -a "$GITHUB_ENV"
+      - name: Install dependencies
+        run: brew install ffmpeg pkgconf
+      - name: Run plugin tests
+        run: cargo test --locked -p vv-plugin -- --test-threads=1
+      - name: Repeat concurrent fixture builds
+        run: |
+          set -eo pipefail
+          for i in {1..20}; do
+            echo "Round $i of 20"
+            cargo test --locked -p vv-plugin --lib -- testing::tests::concurrent_builds_return_a_loadable_bundle --exact --test-threads=1 | tee result.txt
+            grep -q "1 passed; 0 failed" result.txt
+          done
+      - name: Check renderer
+        run: cargo clippy --locked -p vv-render --all-targets -- -D warnings
