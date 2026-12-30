@@ -1,0 +1,24 @@
+name: Check Linux ARM64 AV1 playback
+on:
+  push:
+    branches: [test/linux-arm64-dav1d-20261230]
+
+permissions:
+  contents: read
+
+jobs:
+  av1:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the AppImage and exercise AV1 playback
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          docker build -t venturi-arm-check -f container/Containerfile.appimage container/
+          docker run --rm -v "$PWD:/workspace" -w /workspace -e VV_APPIMAGE_CONTAINER=1 \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/workspace \
+            venturi-arm-check bash scripts/verify-arm64-av1.sh
