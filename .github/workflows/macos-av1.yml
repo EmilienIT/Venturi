@@ -1,0 +1,20 @@
+name: Verify macOS software AV1
+on:
+  push:
+    branches: ['test/macos-software-av1-20261231']
+permissions:
+  contents: read
+jobs:
+  decode:
+    if: github.repository == 'EmilienIT/Venturi'
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build tools
+        run: brew install pkgconf meson ninja
+      - name: Check the release and the candidate
+        run: bash verification/test-macos.sh
