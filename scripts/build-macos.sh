@@ -36,6 +36,7 @@ cargo build -p vv-app --release
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "$TARGET_DIR/release/vv-app" "$APP/Contents/MacOS/"
+cp "$FFMPEG_PREFIX/dav1d-COPYING" "$APP/Contents/Resources/"
 cp media/icons/macos/venturi-video.icns "$APP/Contents/Resources/venturi.icns"
 
 cat > "$APP/Contents/Info.plist" <<EOF
@@ -99,6 +100,11 @@ for file in "$APP"/Contents/MacOS/vv-app "$APP"/Contents/Frameworks/*.dylib; do
         esac
     done
 done
+
+if ! otool -L "$APP"/Contents/Frameworks/libavcodec.*.dylib | grep -q '@rpath/libdav1d\.'; then
+    echo "packaged FFmpeg lacks the dav1d decoder dependency" >&2
+    exit 1
+fi
 
 # install_name_tool invalidates the signatures, and arm64 refuses to run
 # unsigned code: ad-hoc re-sign, libraries first.

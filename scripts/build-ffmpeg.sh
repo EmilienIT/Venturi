@@ -26,7 +26,9 @@ OS="$(uname -s)"
 if [ "$OS" = Darwin ]; then
     WANT="$FFMPEG_TAG videotoolbox $X264_BRANCH $RUBBERBAND_TAG $AUDIO_CODECS ${MACOSX_DEPLOYMENT_TARGET:-}"
     JOBS="$(sysctl -n hw.ncpu)"
-    HW_FLAGS=(--enable-videotoolbox)
+    DAV1D_VERSION="1.5.5"
+    WANT+=" dav1d-$DAV1D_VERSION"
+    HW_FLAGS=(--enable-videotoolbox --enable-libdav1d)
 else
     WANT="$FFMPEG_TAG $NV_HEADERS_TAG nvdec vulkan $X264_BRANCH $RUBBERBAND_TAG $AUDIO_CODECS"
     JOBS="$(nproc)"
@@ -111,6 +113,20 @@ autotools_install "libvorbis-$VORBIS_VERSION" --disable-examples
 
 tarball "https://downloads.xiph.org/releases/opus/opus-$OPUS_VERSION.tar.gz"
 autotools_install "opus-$OPUS_VERSION" --disable-doc --disable-extra-programs
+
+if [ "$OS" = Darwin ]; then
+    archive="dav1d-$DAV1D_VERSION.tar.xz"
+    curl -fsSL "https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VERSION/$archive" \
+        -o "$SRC/$archive"
+    echo "ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e  $SRC/$archive" | shasum -a 256 -c -
+    tar xJf "$SRC/$archive" -C "$SRC"
+    meson setup "$SRC/dav1d-build" "$SRC/dav1d-$DAV1D_VERSION" \
+        --prefix="$PREFIX" --libdir=lib --buildtype=release -Ddefault_library=shared \
+        -Denable_tests=false -Denable_tools=false
+    meson compile -C "$SRC/dav1d-build" -j "$JOBS"
+    meson install -C "$SRC/dav1d-build" --no-rebuild
+    cp "$SRC/dav1d-$DAV1D_VERSION/COPYING" "$PREFIX/dav1d-COPYING"
+fi
 
 git clone --depth 1 --branch "$FFMPEG_TAG" \
     https://github.com/FFmpeg/FFmpeg.git "$SRC/ffmpeg"
