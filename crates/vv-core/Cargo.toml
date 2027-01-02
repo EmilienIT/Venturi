@@ -7,6 +7,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+sha2 = "0.10"
 base64 = "0.22"
 ron = "0.12.2"
 serde = { version = "1.0.229", features = ["derive"] }

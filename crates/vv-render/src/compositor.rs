@@ -177,6 +177,7 @@ const MAX_LAYER_FILTERS: usize = 8;
 fn filter_shader_id(kind: vv_core::FilterKind) -> f32 {
     match kind {
         vv_core::FilterKind::ColorCorrection => 1.0,
+        vv_core::FilterKind::Lut(_) => 0.0,
         vv_core::FilterKind::Exposure => 2.0,
         vv_core::FilterKind::ChromaKey => 3.0,
         vv_core::FilterKind::BoxBlur
@@ -256,6 +257,8 @@ struct Recording {
     encoder: wgpu::CommandEncoder,
     planes: Vec<wgpu::Texture>,
     scratch: Vec<Option<wgpu::Texture>>,
+    // Reusable between ordered LUT passes in this encoder, never across recordings.
+    lut_spares: Vec<wgpu::Texture>,
     /// Placeholder for the backdrop slot of the Normal layers, which do not
     /// sample it (see `backdrop_tex` in the shader).
     no_backdrop: wgpu::Texture,
@@ -287,8 +290,11 @@ impl FilterChain {
     fn new(filters: &[vv_core::FilterValue], uniform: bool) -> Self {
         let mut chain = Self::default();
         for filter in filters {
+            if matches!(filter.kind, vv_core::FilterKind::Lut(_)) {
+                continue;
+            }
             if filter.kind == vv_core::FilterKind::DropShadow {
-                chain.shadow = Some(*filter);
+                chain.shadow = Some(filter.clone());
             } else if filter.kind.is_blur() {
                 if filter.radius > 0.0 && !uniform {
                     let blur = Blur {
@@ -300,8 +306,8 @@ impl FilterChain {
                 }
             } else {
                 match chain.blurs.last_mut() {
-                    Some((_, run)) => run.push(*filter),
-                    None => chain.leading.push(*filter),
+                    Some((_, run)) => run.push(filter.clone()),
+                    None => chain.leading.push(filter.clone()),
                 }
             }
         }
@@ -1067,6 +1073,8 @@ pub struct Compositor {
     /// Name and backend.
     adapter_name: String,
     /// Built on first use: most projects never need it.
+    lut: std::sync::OnceLock<wgpu::RenderPipeline>,
+    lut_cache: crate::lut::LutCache,
     smooth_cut: std::sync::OnceLock<crate::smooth_cut::SmoothCut>,
 }
 
@@ -1385,6 +1393,8 @@ impl Compositor {
             pool: Mutex::default(),
             scratch: Arc::default(),
             adapter_name,
+            lut: std::sync::OnceLock::new(),
+            lut_cache: Default::default(),
             smooth_cut: std::sync::OnceLock::new(),
         };
         compositor.log_work_format();
@@ -1972,6 +1982,7 @@ impl Compositor {
                 }),
             planes: Vec::new(),
             scratch: Vec::new(),
+            lut_spares: Vec::new(),
             no_backdrop_view: no_backdrop.create_view(&wgpu::TextureViewDescriptor::default()),
             no_backdrop,
         }
@@ -1981,7 +1992,7 @@ impl Compositor {
         crate::submit(&self.queue, Some(rec.encoder.finish()));
         give_back(
             &mut self.scratch.lock().unwrap(),
-            rec.scratch.into_iter().flatten(),
+            rec.scratch.into_iter().flatten().chain(rec.lut_spares),
         );
         let mut planes = rec.planes;
         planes.push(rec.no_backdrop);
@@ -2012,6 +2023,151 @@ impl Compositor {
         } = layer;
         let blend = *blend;
         let is_adjustment = matches!(content, LayerContent::Adjustment);
+        // Isolate only the affected clip, before its blend with the stack.
+        let enabled = |f: &vv_core::FilterValue| {
+            matches!(f.kind, vv_core::FilterKind::Lut(_))
+                && f.lut.as_ref().is_some_and(|l| l.cube.data().is_some())
+                && f.amount.is_finite()
+                && f.amount > 0.0
+        };
+        let mut active = filters.iter().filter(|f| enabled(f)).peekable();
+        if !is_adjustment && *opacity > 0.0 && active.peek().is_some() {
+            let pipeline = self
+                .lut
+                .get_or_init(|| crate::lut::pipeline(&self.device, self.work.format));
+            let scratch = |rec: &mut Recording| {
+                take_sized(
+                    &mut rec.lut_spares,
+                    output.width,
+                    output.height,
+                    self.work.format,
+                )
+                .unwrap_or_else(|| self.scratch_texture(output.width, output.height))
+            };
+            let mut stages = filters.split(enabled);
+            let mut input = scratch(rec);
+            self.compose_layer(
+                rec,
+                &input,
+                &input.create_view(&Default::default()),
+                &Layer {
+                    filters: stages.next().unwrap_or_default(),
+                    opacity: 1.0,
+                    blend: BlendMode::Normal,
+                    ..*layer
+                },
+                output,
+                TRANSPARENT,
+                &mut true,
+                None,
+            );
+            while let Some(lut) = active.next() {
+                // Normal source-over can blend the final lookup directly into the stack.
+                // Other blend modes still need the compositor's backdrop sampling.
+                let after = stages.next().unwrap_or_default();
+                let has_filters = after
+                    .iter()
+                    .any(|f| !matches!(f.kind, vv_core::FilterKind::Lut(_)));
+                let direct = blend == BlendMode::Normal && active.peek().is_none() && !has_filters;
+                let alpha = if direct { opacity.clamp(0.0, 1.0) } else { 1.0 };
+                let buffer = self
+                    .lut_cache
+                    .buffer(&self.device, lut.lut.as_ref().unwrap().cube.data().unwrap());
+                let group = crate::lut::bind(
+                    &self.device,
+                    pipeline,
+                    &input,
+                    &buffer,
+                    lut.amount.min(100.0) / 100.0,
+                    alpha,
+                );
+                if direct {
+                    let load = if *first {
+                        wgpu::LoadOp::Clear(clear)
+                    } else {
+                        wgpu::LoadOp::Load
+                    };
+                    *first = false;
+                    self.pass(
+                        &mut rec.encoder,
+                        target_view,
+                        load,
+                        Some((&group, pipeline)),
+                    );
+                    rec.lut_spares.push(input);
+                    return;
+                }
+                let next = scratch(rec);
+                self.pass(
+                    &mut rec.encoder,
+                    &next.create_view(&Default::default()),
+                    wgpu::LoadOp::Clear(TRANSPARENT),
+                    Some((&group, pipeline)),
+                );
+                rec.lut_spares.push(input);
+                input = next;
+                if has_filters {
+                    let mut stage = Layer::new(
+                        LayerContent::Texture {
+                            texture: &input,
+                            source_size: output.timeline_size,
+                        },
+                        Transform::default(),
+                    );
+                    stage.filters = after;
+                    if active.peek().is_none() {
+                        stage.opacity = *opacity;
+                        stage.blend = blend;
+                        self.compose_layer(
+                            rec,
+                            target,
+                            target_view,
+                            &stage,
+                            output.unviewed(),
+                            clear,
+                            first,
+                            None,
+                        );
+                        rec.lut_spares.push(input);
+                        return;
+                    }
+                    let next = scratch(rec);
+                    self.compose_layer(
+                        rec,
+                        &next,
+                        &next.create_view(&Default::default()),
+                        &stage,
+                        output.unviewed(),
+                        TRANSPARENT,
+                        &mut true,
+                        None,
+                    );
+                    rec.lut_spares.push(input);
+                    input = next;
+                }
+            }
+            let mut clip = Layer::new(
+                LayerContent::Texture {
+                    texture: &input,
+                    source_size: output.timeline_size,
+                },
+                Transform::default(),
+            );
+            clip.opacity = *opacity;
+            clip.blend = blend;
+            self.compose_layer(
+                rec,
+                target,
+                target_view,
+                &clip,
+                output.unviewed(),
+                clear,
+                first,
+                None,
+            );
+            rec.lut_spares.push(input);
+            return;
+        }
         let no_backdrop_view = rec.no_backdrop_view.clone();
         let backdrop_view = |backdrops: &mut Vec<Option<wgpu::Texture>>| {
             let texture = (blend != BlendMode::Normal || is_adjustment)
@@ -2026,13 +2182,13 @@ impl Compositor {
         let replace = blend != BlendMode::Normal || is_adjustment;
         let chain = FilterChain::new(filters, matches!(content, LayerContent::Solid(_)));
         // An adjustment has no shape of its own to cast.
-        if let Some(shadow) = chain.shadow.filter(|_| !is_adjustment) {
+        if let Some(shadow) = chain.shadow.as_ref().filter(|_| !is_adjustment) {
             // Composed once by itself: the shadow is cast from it, then it
             // goes onto the stack as it is.
             let unshadowed: Vec<_> = filters
                 .iter()
                 .filter(|f| f.kind != vv_core::FilterKind::DropShadow)
-                .copied()
+                .cloned()
                 .collect();
             let unshadowed = Layer {
                 filters: &unshadowed,
@@ -2074,7 +2230,7 @@ impl Compositor {
                     wgpu::LoadOp::Clear(TRANSPARENT),
                     None,
                 );
-                self.shadow_pass(rec, &cast_view, &alone, &shadow, stack_frame);
+                self.shadow_pass(rec, &cast_view, &alone, shadow, stack_frame);
                 for layer in [
                     Layer::new(
                         LayerContent::Texture {
@@ -2099,7 +2255,7 @@ impl Compositor {
                 rec.scratch.extend([Some(alone), Some(cast)]);
                 return;
             }
-            self.shadow_pass(rec, target_view, &alone, &shadow, output);
+            self.shadow_pass(rec, target_view, &alone, shadow, output);
             let composed = Layer {
                 blend,
                 ..Layer::new(

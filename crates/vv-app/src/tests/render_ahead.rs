@@ -3753,6 +3753,108 @@ fn a_replaced_project_never_shows_the_previous_projects_frames() {
 }
 
 #[test]
+fn clip_lut_survives_reopen_playback_seek_and_export() {
+    use crate::frame_provider::{OwnedLayer, track_layers_at};
+    use vv_session::export::{ExportProgress, ExportSettings, export_timeline};
+
+    let (dir, path) = make_color_clip("vv-lut", "red.mp4", "red");
+    let (mut project, _, id) = single_media_project(path);
+    let tracks = &mut project.timelines[id].tracks;
+    let cube = vv_core::lut::Cube::parse("LUT_1D_SIZE 2\n0 1 0\n0 1 0").unwrap();
+    let mut filter = vv_core::ClipFilter::new(vv_core::FilterKind::Lut(0));
+    filter.lut = Some(vv_core::lut::LutFile {
+        name: "green.cube".into(),
+        cube: cube.into(),
+    });
+    tracks[0].clips[0].effects.filters.push(filter);
+    let mut foreground = solid_clip(2, 2, 2);
+    foreground.effects.color = Some(vv_core::Keyframed::constant(vv_core::Rgba {
+        r: 0.0,
+        g: 0.0,
+        b: 1.0,
+        a: 1.0,
+    }));
+    tracks.push(video_track(vec![foreground]));
+    let file = dir.join("graded.ron");
+    vv_core::save_project(&project, &file).unwrap();
+    let mut project = vv_core::load_project(&file).unwrap();
+    let compositor = vv_render::Compositor::new_headless();
+    let mut ahead = RenderAhead::spawn(project.clone(), id, 100_000_000, None, 0.4, 0.0);
+    for (strength, channel, luma) in [(1.0, 1, 173u8), (0.0, 0, 63u8)] {
+        project.timelines[id].tracks[0].clips[0].effects.filters[0]
+            .amount
+            .default = strength * 100.0;
+        ahead.update_project(&project, id);
+        let timeline = &project.timelines[id];
+        for frame in [0, 1, 2, 3, 4, 45, 1] {
+            ahead.set_target(frame);
+            wait_caught_up(&ahead);
+            let mut layers = Vec::new();
+            for (index, clip) in timeline.active_video_clips_at(frame) {
+                layers.extend(
+                    track_layers_at(
+                        &project,
+                        timeline,
+                        index,
+                        clip,
+                        frame,
+                        timeline.resolution,
+                        &mut ahead,
+                    )
+                    .unwrap(),
+                );
+            }
+            let layers: Vec<_> = layers.iter().map(OwnedLayer::as_render).collect();
+            let rgba = compositor.render_layers(&layers, vv_render::OutputFrame::exact(320, 240));
+            let expected = if (2..4).contains(&frame) { 2 } else { channel };
+            assert!(
+                rgba[expected] > 235,
+                "frame {frame}, strength {strength}, {:?}",
+                &rgba[..4]
+            );
+            for (i, &v) in rgba[..3].iter().enumerate() {
+                if i != expected {
+                    assert!(v < 35);
+                }
+            }
+        }
+
+        let mut settings = ExportSettings::new(dir.join(format!("grade-{strength}.mkv")));
+        settings.audio = None;
+        export_timeline(
+            &project,
+            id,
+            &settings,
+            0..5,
+            &std::sync::Mutex::new(ExportProgress::default()),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        // Inspect the encoded pictures without resampling the timeline on import.
+        let raw = dir.join("frames.yuv");
+        vv_media::test_support::ffmpeg(
+            &[
+                "-i",
+                settings.output_path.to_str().unwrap(),
+                "-fps_mode",
+                "passthrough",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "rawvideo",
+            ],
+            &raw,
+        );
+        let data = std::fs::read(raw).unwrap();
+        let size = 320 * 240 * 3 / 2;
+        assert_eq!(data.len(), 5 * size);
+        for (frame, expected) in data.chunks_exact(size).zip([luma, luma, 32, 32, luma]) {
+            assert!(frame[0].abs_diff(expected) <= 5, "{}", frame[0]);
+        }
+    }
+}
+
+#[test]
 fn a_preview_divisor_caches_smaller_frames_and_a_change_drops_the_old_ones() {
     let (_dir_path, path) = make_test_clip("vv-app-render-ahead-divisor-test", "divisor.mp4", 1);
     let (project, media, timeline_id) = single_media_project(path);

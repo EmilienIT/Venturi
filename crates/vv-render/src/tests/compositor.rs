@@ -920,6 +920,142 @@ fn an_owned_texture_is_not_recycled_by_the_next_render() {
     assert_eq!(out.as_chunks::<4>().0[0], [255, 0, 0, 255]);
 }
 
+fn lut_from_text(source: &str) -> vv_core::FilterValue {
+    vv_core::FilterValue {
+        lut: Some(vv_core::lut::LutFile {
+            name: "test.cube".into(),
+            cube: vv_core::lut::Cube::parse(source).unwrap().into(),
+        }),
+        ..vv_core::FilterValue::new(vv_core::FilterKind::Lut(0))
+    }
+}
+
+#[test]
+fn exposure_runs_on_the_chosen_side_of_each_lut() {
+    use vv_core::{FilterKind, FilterValue};
+    let c = Compositor::new_headless();
+    let exposure = FilterValue {
+        amount: -1.0,
+        ..FilterValue::new(FilterKind::Exposure)
+    };
+    let green = lut_from_text("LUT_1D_SIZE 2\n0 0.8 0\n0 0.8 0");
+    let invert = lut_from_text("LUT_1D_SIZE 2\n1 1 1\n0 0 0");
+    let render = |filters: &[FilterValue]| {
+        let mut layer = Layer::new(LayerContent::Solid(RED), Transform::default());
+        layer.filters = filters;
+        c.render_layers(&[layer], OutputFrame::exact(16, 8))[1]
+    };
+    let a = render(&[exposure.clone(), green.clone()]);
+    let b = render(&[green.clone(), exposure.clone()]);
+    assert!(a.abs_diff(204) <= 2 && b < a, "{a} {b}");
+    let d = render(&[green.clone(), exposure, invert.clone()]);
+    assert!(d.abs_diff(255 - b) <= 2, "{d} {b}");
+    assert!(render(&[invert, green]).abs_diff(204) <= 2);
+}
+
+#[test]
+fn lut_is_lazy_and_applies_only_to_the_selected_clip() {
+    let c = Compositor::new_headless();
+    let lut = lut_from_text("LUT_1D_SIZE 2\n0 0 0\n0 1 1");
+    let mut clip = Layer::new(LayerContent::Solid(RED), Transform::default());
+    let size = OutputFrame::exact(16, 8);
+    let original = c.render_layers(std::slice::from_ref(&clip), size);
+    for strength in [0.0, -1.0, f32::NAN] {
+        let off = [vv_core::FilterValue {
+            amount: strength,
+            ..lut.clone()
+        }];
+        let disabled = Layer {
+            filters: &off,
+            ..clip
+        };
+        assert_eq!(c.render_layers(&[disabled], size), original);
+    }
+    assert!(c.lut.get().is_none());
+    let active = [lut];
+    clip.filters = &active;
+    let mut top = Layer::new(LayerContent::Solid(RED), Transform::default());
+    top.transform.crop = [0.0, 0.0, 8.0, 0.0];
+    let pixels = c.render_layers(&[clip, top], size);
+    assert_eq!(&pixels[8..12], &[255, 0, 0, 255]);
+    assert_eq!(&pixels[48..52], &[0, 0, 0, 255]);
+    assert!(c.lut.get().is_some());
+    let plain = Layer::new(LayerContent::Solid(RED), Transform::default());
+    assert_eq!(c.render_layers(&[plain], size), original);
+}
+
+#[test]
+fn lut_reuses_one_surface_for_overlapping_normal_layers() {
+    let c = Compositor::new_headless_with_precision(ProcessingPrecision::High);
+    let lut = lut_from_text("LUT_1D_SIZE 2\n0 1 0\n0 1 0");
+    let active = [lut.clone(), vv_core::FilterValue { amount: 0.0, ..lut }];
+    let size = OutputFrame::exact(16, 8);
+    let red = || Layer::new(LayerContent::Solid(RED), Transform::default());
+    let tint = || Layer {
+        opacity: 0.5,
+        filters: &active,
+        ..red()
+    };
+    let layers = [red(), tint(), tint(), tint()];
+    let frame = c.render_layers_to_owned_texture_transparent(&layers, size);
+    let spares = c.scratch.lock().unwrap().len();
+    assert_eq!(spares, 1);
+    drop(frame);
+    let pixels = c.render_layers_rgba_transparent(&layers, size);
+    assert_close_rgba(pixels[..4].try_into().unwrap(), [32, 223, 0, 255]);
+    let first = c.render_layers_rgba_transparent(&[tint()], size);
+    assert_close_rgba(first[..4].try_into().unwrap(), [0, 128, 0, 128]);
+}
+
+#[test]
+fn lut_composes_non_normal_layers_through_the_backdrop() {
+    let c = Compositor::new_headless();
+    let lut = lut_from_text("LUT_1D_SIZE 2\n0 1 0\n0 1 0");
+    let active = [lut];
+    let red = || Layer::new(LayerContent::Solid(RED), Transform::default());
+    let top = Layer {
+        opacity: 0.5,
+        filters: &active,
+        blend: BlendMode::Screen,
+        ..red()
+    };
+    let pixels = c.render_layers(&[red(), top], OutputFrame::exact(4, 4));
+    assert_close_rgba(pixels[..4].try_into().unwrap(), [255, 128, 0, 255]);
+}
+
+#[test]
+fn lut_chain_preserves_highlights_and_straight_alpha() {
+    let c = Compositor::new_headless_with_precision(ProcessingPrecision::High);
+    let boost = lut_from_text("LUT_1D_SIZE 2\n0 0 0\n3 3 3");
+    let scale = lut_from_text("LUT_1D_SIZE 2\nLUT_1D_INPUT_RANGE 0 2\n0 0 0\n1 1 1");
+    let mut clip = Layer::new(LayerContent::Solid(RED), Transform::default());
+    let filters = [
+        vv_core::FilterValue {
+            amount: 50.0,
+            ..boost
+        },
+        scale,
+    ];
+    clip.filters = &filters;
+    let pixel = c.render_layers(&[clip], OutputFrame::exact(4, 4));
+    let expected = if c.work.format == PRECISE_WORK_FORMAT {
+        255
+    } else {
+        128
+    };
+    assert!(pixel[0].abs_diff(expected) <= 1, "{:?}", &pixel[..4]);
+    let mut faded = Layer::new(
+        LayerContent::Solid(vv_core::Rgba { a: 0.5, ..RED }),
+        Transform::default(),
+    );
+    let square = lut_from_text("LUT_1D_SIZE 3\n0 0 0\n0.25 0.25 0.25\n1 1 1");
+    let filter = [square];
+    faded.filters = &filter;
+    let out = c.render_layers_rgba_transparent(&[faded], OutputFrame::exact(4, 4));
+    assert!(out[3].abs_diff(128) <= 1);
+    assert!(out[0].abs_diff(128) <= 1, "{:?}", &out[..4]);
+}
+
 const RED: vv_core::Rgba = vv_core::Rgba {
     r: 1.0,
     g: 0.0,
@@ -1353,9 +1489,10 @@ fn adjustment(transform: Transform, opacity: f32, filters: &[vv_core::FilterValu
     }
 }
 
-const BLACK_AND_WHITE: &[vv_core::FilterValue] = &[vv_core::FilterValue {
-    grade: vv_core::GradePreset::BlackAndWhite.value(),
-    ..vv_core::FilterValue::new(vv_core::FilterKind::ColorCorrection)
+const BLACK_AND_WHITE: &[vv_core::FilterValue] = &[{
+    let mut value = vv_core::FilterValue::new(vv_core::FilterKind::ColorCorrection);
+    value.grade = vv_core::GradePreset::BlackAndWhite.value();
+    value
 }];
 
 #[test]
@@ -1634,7 +1771,7 @@ fn filter_chain_splits_the_per_pixel_filters_at_the_blurs() {
     let uniform = FilterChain::new(&filters, true);
     assert_eq!(
         uniform.leading,
-        [vv_core::FilterValue::new(ColorCorrection); 2]
+        [const { vv_core::FilterValue::new(ColorCorrection) }; 2]
     );
     assert!(uniform.blurs.is_empty(), "nothing to blur on a solid color");
 }
@@ -2749,12 +2886,18 @@ fn the_chroma_key_removes_its_color_and_keeps_the_others() {
     let screen = vv_core::Rgba::from_hex("#00B140").unwrap();
     let darker_screen = vv_core::Rgba::from_hex("#008A32").unwrap();
     let key = chroma_key(screen);
-    assert_close_rgba(keyed_over_blue(&compositor, screen, key), [0, 0, 255, 255]);
     assert_close_rgba(
-        keyed_over_blue(&compositor, darker_screen, key),
+        keyed_over_blue(&compositor, screen, key.clone()),
         [0, 0, 255, 255],
     );
-    assert_close_rgba(keyed_over_blue(&compositor, RED, key), [255, 0, 0, 255]);
+    assert_close_rgba(
+        keyed_over_blue(&compositor, darker_screen, key.clone()),
+        [0, 0, 255, 255],
+    );
+    assert_close_rgba(
+        keyed_over_blue(&compositor, RED, key.clone()),
+        [255, 0, 0, 255],
+    );
     let skin = vv_core::Rgba::from_hex("#E0B090").unwrap();
     assert_close_rgba(
         keyed_over_blue(&compositor, skin, key),
@@ -2772,9 +2915,9 @@ fn the_chroma_key_is_applied_wherever_it_sits_around_blurs() {
     let soften = blur(vv_core::FilterKind::GaussianBlur, 2.0);
     let key = chroma_key(green);
     for filters in [
-        vec![key, soften],
-        vec![soften, key],
-        vec![soften, key, soften],
+        vec![key.clone(), soften.clone()],
+        vec![soften.clone(), key.clone()],
+        vec![soften.clone(), key, soften],
     ] {
         let out = compositor.render_layers(
             &[
@@ -2811,7 +2954,7 @@ fn the_chroma_key_softness_leaves_a_partial_alpha_near_the_tolerance() {
     };
     let soft = vv_core::FilterValue {
         radius: 60.0,
-        ..hard
+        ..hard.clone()
     };
     let hard_pixel = keyed_over_blue(&compositor, near, hard);
     let soft_pixel = keyed_over_blue(&compositor, near, soft);

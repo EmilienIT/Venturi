@@ -620,6 +620,34 @@ fn video_layer(frame: Arc<FrameYuv420>, opacity: f32) -> OwnedLayer {
 }
 
 #[test]
+fn lut_edits_invalidate_an_already_displayed_frame() {
+    let frame = gray_frame();
+    let mut first = video_layer(frame.clone(), 1.0);
+    let mut second = video_layer(frame, 1.0);
+    let mut filter = vv_core::FilterValue::new(vv_core::FilterKind::Lut(0));
+    filter.lut = Some(vv_core::lut::LutFile {
+        name: "gray.cube".into(),
+        cube: vv_core::lut::Cube::parse("LUT_1D_SIZE 2\n0 0 0\n1 1 1")
+            .unwrap()
+            .into(),
+    });
+    first.filters.push(filter);
+    second.filters.clone_from(&first.filters);
+    let same = |a: &OwnedLayer, b: &OwnedLayer| {
+        renders_same(std::slice::from_ref(a), std::slice::from_ref(b))
+    };
+    assert!(same(&first, &second));
+    second.filters[0].amount = 50.0;
+    assert!(!same(&first, &second));
+    second.filters[0].amount = 100.0;
+    second.filters[0].lut.as_mut().unwrap().cube =
+        vv_core::lut::Cube::parse("LUT_1D_SIZE 2\n0 0 0\n0 1 1")
+            .unwrap()
+            .into();
+    assert!(!same(&first, &second));
+}
+
+#[test]
 fn the_same_frame_with_the_same_parameters_renders_the_same() {
     let frame = gray_frame();
     assert!(renders_same(

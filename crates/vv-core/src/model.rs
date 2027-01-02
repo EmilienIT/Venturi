@@ -1174,6 +1174,8 @@ pub enum FilterKind {
     Exposure,
     DropShadow,
     ChromaKey,
+    /// Per-clip identity for independent strength tracks.
+    Lut(u32),
 }
 
 impl FilterKind {
@@ -1306,6 +1308,8 @@ impl Lerp for BlurDirection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "StoredClipFilter")]
 pub struct ClipFilter {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lut: Option<crate::lut::LutFile>,
     pub kind: FilterKind,
     pub enabled: bool,
     /// Blurs and drop shadow (its softness): in timeline pixels, for blurs as
@@ -1329,6 +1333,8 @@ pub struct ClipFilter {
 /// `ClipFilter` as saved, older files included.
 #[derive(Deserialize)]
 struct StoredClipFilter {
+    #[serde(default)]
+    lut: Option<crate::lut::LutFile>,
     kind: StoredFilterKind,
     enabled: bool,
     #[serde(default = "default_blur_radius")]
@@ -1370,6 +1376,7 @@ enum StoredFilterKind {
     Exposure,
     DropShadow,
     ChromaKey,
+    Lut(u32),
 }
 
 impl From<StoredClipFilter> for ClipFilter {
@@ -1384,10 +1391,12 @@ impl From<StoredClipFilter> for ClipFilter {
             StoredFilterKind::GaussianBlur => (FilterKind::GaussianBlur, stored.grade),
             StoredFilterKind::Exposure => (FilterKind::Exposure, stored.grade),
             StoredFilterKind::DropShadow => (FilterKind::DropShadow, stored.grade),
+            StoredFilterKind::Lut(id) => (FilterKind::Lut(id), stored.grade),
             StoredFilterKind::ChromaKey => (FilterKind::ChromaKey, stored.grade),
         };
         Self {
             kind,
+            lut: stored.lut,
             enabled: stored.enabled,
             radius: stored.radius,
             direction: stored.direction,
@@ -1405,8 +1414,9 @@ fn default_filter_amount() -> Keyframed<f32> {
 }
 
 /// A `ClipFilter` evaluated at one frame: what the rendering needs.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FilterValue {
+    pub lut: Option<crate::lut::LutFile>,
     pub kind: FilterKind,
     pub radius: f32,
     pub direction: BlurDirection,
@@ -1421,6 +1431,7 @@ impl FilterValue {
     pub const fn new(kind: FilterKind) -> Self {
         Self {
             kind,
+            lut: None,
             radius: default_radius(kind),
             direction: BlurDirection::Both,
             amount: default_amount(kind),
@@ -1434,6 +1445,7 @@ impl FilterValue {
 
 const fn default_amount(kind: FilterKind) -> f32 {
     match kind {
+        FilterKind::Lut(_) => 100.0,
         FilterKind::DropShadow => DEFAULT_SHADOW_OPACITY,
         FilterKind::ChromaKey => DEFAULT_KEY_TOLERANCE,
         _ => 0.0,
@@ -1465,6 +1477,7 @@ impl ClipFilter {
     pub fn new(kind: FilterKind) -> Self {
         Self {
             kind,
+            lut: None,
             enabled: true,
             radius: Keyframed::constant(default_radius(kind)),
             direction: Keyframed::constant(BlurDirection::Both),
@@ -1479,6 +1492,7 @@ impl ClipFilter {
     pub fn value_at(&self, frame: FrameIdx) -> FilterValue {
         FilterValue {
             kind: self.kind,
+            lut: self.lut.clone(),
             radius: self.radius.value_at(frame),
             direction: self.direction.value_at(frame),
             amount: self.amount.value_at(frame),

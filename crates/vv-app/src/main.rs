@@ -24,6 +24,7 @@ mod library_copy;
 mod library_ui;
 mod limiter_panel;
 mod loudness_panel;
+mod lut_browser;
 mod mask_overlay;
 mod mask_panel;
 mod mcp_host;
@@ -236,6 +237,7 @@ struct FilterPanelInfo {
     direction_key: RowKeyframe,
     amount: f32,
     amount_key: RowKeyframe,
+    lut_name: Option<String>,
     grade: grade_panel::GradeInfo,
     offset: [f32; 2],
     /// Of both axes, edited in one row.
@@ -2226,6 +2228,11 @@ impl VenturiApp {
                 continue;
             }
             let frame = playhead.max(clip.timeline_start);
+            let audition = isolation
+                .is_none()
+                .then(|| self.effects_panel.luts.preview_clip(track_index, clip))
+                .flatten();
+            let clip = audition.as_ref().unwrap_or(clip);
             let involved = match timeline.tracks[track_index].crossing_at(frame) {
                 Some((left, right, crossing)) if left.id == clip.id || right.id == clip.id => {
                     // A Smooth Cut merges both sides into one layer.
@@ -4405,6 +4412,7 @@ impl eframe::App for VenturiApp {
         // With MCP on, the session lives in a slot shared with the agent's
         // host thread between frames (see `mcp_host`).
         self.mcp_checkout();
+        self.effects_panel.luts.preview = None;
         self.frame_ui(ui, frame);
         self.save_if_requested();
         self.mcp_checkin(&ui.ctx().clone());

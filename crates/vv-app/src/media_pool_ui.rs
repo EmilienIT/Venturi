@@ -244,11 +244,13 @@ pub(crate) fn transition_item(ui: &mut egui::Ui, kind: vv_core::TransitionKind) 
 pub(crate) enum EffectsTab {
     #[default]
     Effects,
+    Luts,
     Presets,
 }
 
 #[derive(Default)]
 pub(crate) struct EffectsPanelState {
+    pub luts: crate::lut_browser::Browser,
     pub tab: EffectsTab,
     pub search: String,
 }
@@ -690,6 +692,19 @@ impl VenturiApp {
                 icon: paint_wand_icon,
             },
             pool_view::SideTab {
+                tab: EffectsTab::Luts,
+                hint: t!("lut.title"),
+                icon: |p, c, color| {
+                    p.text(
+                        c,
+                        egui::Align2::CENTER_CENTER,
+                        "LUT",
+                        egui::FontId::proportional(11.0),
+                        color,
+                    );
+                },
+            },
+            pool_view::SideTab {
                 tab: EffectsTab::Presets,
                 hint: t!("effects.presets"),
                 icon: |p, c, color| timeline_ui::paint_preset_icon(p, c, 8.0, color),
@@ -741,6 +756,7 @@ impl VenturiApp {
                             }
                         }
                     }
+                    EffectsTab::Luts => self.show_luts(ui, &query),
                     EffectsTab::Presets => self.show_preset_list(ui, &query),
                 });
         });

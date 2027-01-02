@@ -1841,6 +1841,7 @@ pub fn filter_label(kind: vv_core::FilterKind) -> std::borrow::Cow<'static, str>
         vv_core::FilterKind::ColorCorrection => t!("filter.color_correction"),
         vv_core::FilterKind::BoxBlur => t!("filter.box_blur"),
         vv_core::FilterKind::GaussianBlur => t!("filter.gaussian_blur"),
+        vv_core::FilterKind::Lut(_) => "LUT".into(),
         vv_core::FilterKind::Exposure => t!("filter.exposure"),
         vv_core::FilterKind::DropShadow => t!("filter.drop_shadow"),
         vv_core::FilterKind::ChromaKey => t!("filter.chroma_key"),

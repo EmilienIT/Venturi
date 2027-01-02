@@ -1,0 +1,41 @@
+_version: 2
+
+lut.title:
+  en: "LUTs"
+  it: "LUT"
+
+lut.folder:
+  en: "Choose LUT folder…"
+  it: "Scegli cartella LUT…"
+
+lut.refresh:
+  en: "Refresh"
+  it: "Aggiorna"
+
+lut.preview:
+  en: "Preview on clip"
+  it: "Anteprima sulla clip"
+
+lut.select:
+  en: "Select one unlocked video clip."
+  it: "Seleziona una clip video non bloccata."
+
+lut.append:
+  en: "Add LUT"
+  it: "Aggiungi LUT"
+
+lut.replace:
+  en: "Replace %{index} · %{name}"
+  it: "Sostituisci %{index} · %{name}"
+
+lut.strength:
+  en: "Strength (%)"
+  it: "Intensità (%)"
+
+lut.embed:
+  en: "Copy LUT into project when adding or replacing"
+  it: "Copia la LUT nel progetto quando la aggiungi o sostituisci"
+
+lut.offline:
+  en: "LUT bypassed in preview and export. Replace it or restore the original and reopen the project. %{message}"
+  it: "LUT esclusa da anteprima ed esportazione. Sostituiscila o ripristina l'originale e riapri il progetto. %{message}"

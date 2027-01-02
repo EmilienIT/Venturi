@@ -1958,6 +1958,13 @@ impl VenturiApp {
                 .iter()
                 .map(|f| crate::FilterPanelInfo {
                     kind: f.kind,
+                    lut_name: f.lut.as_ref().map(|l| {
+                        if l.cube.data().is_some() {
+                            l.name.clone()
+                        } else {
+                            format!("⚠ {}", l.name)
+                        }
+                    }),
                     enabled: f.enabled,
                     radius: f.radius.value_at(frame),
                     radius_key: RowKeyframe::of(&f.radius, frame, in_clip),
@@ -2709,7 +2716,7 @@ impl VenturiApp {
                                                         ui,
                                                         index,
                                                         kind,
-                                                        &timeline_ui::filter_label(kind),
+                                                        filter.lut_name.as_deref().unwrap_or(&timeline_ui::filter_label(kind)),
                                                         &mut enabled,
                                                         |ui| {
                                                             if kind.has_grade() {
@@ -2730,13 +2737,19 @@ impl VenturiApp {
                                                     let mut new_color = None;
                                                     let mut keyframes: Vec<(KeyframeEdit, vv_core::KeyframeTarget)> = Vec::new();
                                                     let mut goto = None;
-                                                    if header.open && kind.has_amount() {
+                                                    let lut = matches!(kind, vv_core::FilterKind::Lut(_));
+                                                    if header.open && (kind.has_amount() || lut) {
                                                         let mut amount = filter.amount;
+                                                        let (label,range) = if lut {
+                                                            (t!("lut.strength"), 0.0..=100.0)
+                                                        } else {
+                                                            (t!("props.exposure_stops"), vv_core::EXPOSURE_MIN..=vv_core::EXPOSURE_MAX)
+                                                        };
                                                         let row = param_row(
                                                             ui,
-                                                            &t!("props.exposure_stops"),
+                                                            &label,
                                                             Some(filter.amount_key),
-                                                            |ui| slider_field(ui, &mut amount, vv_core::EXPOSURE_MIN..=vv_core::EXPOSURE_MAX, 0.01, 2),
+                                                            |ui| slider_field(ui, &mut amount, range, 0.01, 2),
                                                         );
                                                         let target = vv_core::KeyframeTarget::FilterAmount(kind);
                                                         if row.changed {

@@ -55,6 +55,7 @@ pub(crate) enum DialogKind {
     RelinkMedia(Vec<MediaId>),
     RelinkLibraryAsset(String),
     RecordingFolder,
+    LutFolder,
     CacheFolder(&'static str),
 }
 
@@ -341,6 +342,10 @@ impl VenturiApp {
             }
             (DialogKind::SaveProjectAs, DialogOutcome::File(Some(path))) => {
                 self.save_project_to(&path);
+            }
+            (DialogKind::LutFolder, DialogOutcome::File(Some(path))) => {
+                self.settings.lut_dir = Some(path);
+                self.persist_settings();
             }
             (DialogKind::RecordingFolder, DialogOutcome::File(Some(path))) => {
                 self.settings.recording_dir = Some(path);
@@ -804,7 +809,17 @@ impl VenturiApp {
         self.timeline_stack.clear();
         self.entered_from.clear();
         self.timeline_state = timeline_ui::TimelineState::default();
-        self.import_warnings.clear();
+        let lut_root =
+            self.settings.lut_dir.clone().or_else(|| {
+                crate::library::Library::default_root().map(|p| p.with_file_name("luts"))
+            });
+        self.import_warnings = self
+            .session
+            .project
+            .resolve_luts(lut_root.as_deref())
+            .into_iter()
+            .map(|message| t!("lut.offline", message = message).into_owned())
+            .collect();
         self.media_pool_state.invalidate_offline();
         self.last_export_settings = None;
         self.preview_meta = None;

@@ -24,6 +24,8 @@ pub enum PersistenceError {
 /// Atomic: the file at `path` is either the previous project or the new one,
 /// never a partial write, even if saving fails or the process dies midway.
 pub fn save_project(project: &Project, path: &Path) -> Result<(), PersistenceError> {
+    let compact = project.deduplicate_luts();
+    let project = compact.as_ref().unwrap_or(project);
     let contents = ron::ser::to_string_pretty(project, ron::ser::PrettyConfig::default())?;
     let target = resolve_links(path);
     // The rename needs only the folder's permission: this keeps a file
@@ -178,6 +180,7 @@ pub fn load_project(path: &Path) -> Result<Project, PersistenceError> {
     // `Clip::rate` is derived from the fps: recomputing it here fixes
     // projects saved before the field existed (clips at an fps different
     // from the timeline's, out of sync).
+    project.restore_lut_copies()?;
     project.refresh_clip_rates();
     Ok(project)
 }

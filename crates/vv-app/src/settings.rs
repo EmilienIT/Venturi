@@ -682,6 +682,7 @@ pub struct Settings {
     pub recording_format: Option<AudioFileFormat>,
     /// Where the takes go; `None` is `Recordings` next to the project file.
     pub recording_dir: Option<PathBuf>,
+    pub lut_dir: Option<PathBuf>,
     /// Serve MCP on a local socket for `vv-app mcp --attach`.
     pub mcp_enabled: bool,
     /// Caches moved out of their default folder, by `vv_media::disk_cache` name.
@@ -765,6 +766,7 @@ impl Default for Settings {
             input_device: None,
             recording_format: None,
             recording_dir: None,
+            lut_dir: None,
             mcp_enabled: false,
             cache_dirs: BTreeMap::new(),
         }
@@ -868,6 +870,8 @@ struct SettingsFile {
     recording_format: Option<String>,
     #[serde(default)]
     recording_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lut_dir: Option<PathBuf>,
     #[serde(default)]
     mcp_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1063,6 +1067,7 @@ impl Settings {
             .as_deref()
             .and_then(AudioFileFormat::from_id);
         settings.recording_dir = file.recording_dir;
+        settings.lut_dir = file.lut_dir;
         settings.compressor_presets = readable_entries(file.compressor_presets);
         settings.eq_presets = readable_entries(file.eq_presets);
         settings.chain_presets = readable_entries(file.chain_presets);
@@ -1206,6 +1211,7 @@ impl Settings {
             input_device: self.input_device.clone(),
             recording_format: self.recording_format.map(|f| f.id().to_owned()),
             recording_dir: self.recording_dir.clone(),
+            lut_dir: self.lut_dir.clone(),
             mcp_enabled: Some(self.mcp_enabled),
             cache_dirs: self.cache_dirs.clone(),
         };

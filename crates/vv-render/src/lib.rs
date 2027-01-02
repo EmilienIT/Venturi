@@ -2,6 +2,7 @@
 //! ARCHITECTURE.md § GPU compositing.
 
 pub mod compositor;
+mod lut;
 pub mod scopes;
 mod smooth_cut;
 pub mod text;
